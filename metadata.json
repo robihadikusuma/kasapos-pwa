@@ -1,0 +1,6 @@
+{
+  "name": "KasoPOS - Kasir & Stok Offline",
+  "description": "Aplikasi kasir (POS) PWA offline-first terhubung ke Google Apps Script dengan scan barcode kamera, manajemen produk, reseller, antrean sync, dan laporan laba.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
