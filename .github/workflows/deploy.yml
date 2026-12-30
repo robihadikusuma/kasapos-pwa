@@ -1,4 +1,4 @@
-name: Deploy KasaPOS PWA to GitHub Pages
+﻿name: Deploy KasaPOS PWA to GitHub Pages
 
 on:
   push:
@@ -29,6 +29,13 @@ jobs:
 
       - name: Build
         run: bun run build
+
+      - name: Copy .well-known to dist
+        run: |
+          if [ -d "public/.well-known" ]; then
+            mkdir -p dist/.well-known
+            cp -r public/.well-known/. dist/.well-known/
+          fi
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
