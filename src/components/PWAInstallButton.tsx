@@ -1,34 +1,30 @@
 import React, { useState } from 'react';
-import { Download, Share, X } from 'lucide-react';
+import { Download, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-interface PWAInstallButtonProps {
-  variant?: 'compact' | 'full';
+interface Props {
+  compact?: boolean;
 }
 
-export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'full' }) => {
+export const PWAInstallButton: React.FC<Props> = ({ compact = false }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  if (isInstalled) {
-    return variant === 'full' ? (
-      <p className="text-xs text-emerald-700">Aplikasi sudah terpasang di layar utama perangkat ini.</p>
-    ) : null;
-  }
+  if (isInstalled) return null;
 
   if (isInstallable) {
     return (
       <button
         type="button"
-        onClick={() => void install()}
+        onClick={install}
         className={
-          variant === 'compact'
-            ? 'flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0'
-            : 'flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap'
+          compact
+            ? 'inline-flex items-center gap-1.5 rounded-lg bg-[#0F6B4D] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0B543C] active:scale-[0.98] transition whitespace-nowrap shrink-0 min-h-[38px]'
+            : 'inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F6B4D] px-4 py-3 text-sm font-semibold text-white hover:bg-[#0B543C] active:scale-[0.98] transition min-h-[46px]'
         }
       >
         <Download className="h-4 w-4" />
-        <span>Install Aplikasi (PWA)</span>
+        <span>{compact ? 'Pasang' : 'Pasang Aplikasi di HP (PWA)'}</span>
       </button>
     );
   }
@@ -40,38 +36,37 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'f
           type="button"
           onClick={() => setShowIOSGuide(true)}
           className={
-            variant === 'compact'
-              ? 'flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0'
-              : 'flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap'
+            compact
+              ? 'inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7EB] bg-white px-3 py-2 text-xs font-semibold text-[#14201C] hover:bg-slate-50 whitespace-nowrap shrink-0 min-h-[38px]'
+              : 'inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[#E2E7EB] bg-white px-4 py-3 text-sm font-semibold text-[#14201C] hover:bg-slate-50 min-h-[46px]'
           }
         >
-          <Share className="h-4 w-4" />
-          <span>Pasang di iPhone / iPad</span>
+          <Download className="h-4 w-4" />
+          <span>Pasang di iPhone/iPad</span>
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-            <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
-              <div className="flex items-start justify-between gap-3">
-                <h3 className="text-base font-semibold text-slate-900">Pasang KasoPOS di iOS</h3>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
+            <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+              <div className="flex items-start justify-between gap-4">
+                <h3 className="text-base font-bold text-[#14201C]">Pasang di Layar Utama</h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
-                  aria-label="Tutup panduan"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#52605B] hover:bg-slate-100"
+                  aria-label="Tutup"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-5 w-5" />
                 </button>
               </div>
-              <ol className="mt-3 space-y-2 text-sm leading-relaxed text-slate-600">
-                <li>1. Ketuk ikon <strong>Bagikan (Share)</strong> pada bilah Safari.</li>
-                <li>2. Gulir ke bawah lalu pilih <strong>Tambah ke Layar Utama</strong>.</li>
-                <li>3. Ketuk <strong>Tambah</strong> untuk menjalankan KasoPOS layar penuh & offline.</li>
+              <ol className="mt-3 space-y-2 text-sm text-[#52605B] list-decimal list-inside leading-relaxed">
+                <li>Ketuk ikon <strong className="text-[#14201C]">Bagikan (Share)</strong> di bilah Safari.</li>
+                <li>Gulir ke bawah lalu pilih <strong className="text-[#14201C]">Tambahkan ke Layar Utama</strong>.</li>
               </ol>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 min-h-[44px] w-full rounded-lg bg-slate-900 text-sm font-medium text-white hover:bg-slate-800"
+                className="mt-5 w-full rounded-xl bg-[#0F6B4D] py-2.5 text-sm font-semibold text-white hover:bg-[#0B543C] min-h-[44px]"
               >
                 Mengerti
               </button>
@@ -79,15 +74,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'f
           </div>
         )}
       </>
-    );
-  }
-
-  if (variant === 'full') {
-    return (
-      <p className="text-xs leading-relaxed text-slate-500">
-        Buka menu browser Chrome/Edge lalu pilih <strong>Install App</strong> atau{' '}
-        <strong>Tambahkan ke layar utama</strong> untuk memasang KasoPOS.
-      </p>
     );
   }
 
