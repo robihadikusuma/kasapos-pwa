@@ -1,56 +1,92 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-brand: #0F6B4D;
+  --color-brand-hover: #0B543C;
+  --color-brand-soft: #E8F3EE;
+  --color-ink: #14201C;
+  --color-ink-muted: #52605B;
+  --color-surface: #FFFFFF;
+  --color-canvas: #F6F7F8;
+  --color-line: #E2E7EB;
 }
 
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #f4f5f7;
-    color: #0f172a;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
     -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
   }
 
-  button,
-  a,
-  input,
-  select,
-  textarea {
-    outline-color: #059669;
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Safe area bottom padding for mobile PWA standalone mode */
 .pb-safe {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Thermal receipt print styling */
-@media print {
-  body * {
-    visibility: hidden;
-  }
-  #thermal-receipt-print,
-  #thermal-receipt-print * {
-    visibility: visible;
-  }
-  #thermal-receipt-print {
-    position: fixed;
-    left: 0;
-    top: 0;
-    width: 80mm;
-    max-width: 100%;
-    padding: 8px;
-    background: #ffffff;
-    color: #000000;
-    box-shadow: none !important;
-    border: none !important;
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Official Google Sign-In button styles */
+.gsi-material-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 0 20px;
+  border-radius: 12px;
+  border: 1px solid #d1d5db;
+  background-color: #ffffff;
+  color: #1f2937;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.gsi-material-button:hover:not(:disabled) {
+  background-color: #f8fafc;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.gsi-material-button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.gsi-material-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.gsi-material-button-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

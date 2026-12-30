@@ -1,809 +1,670 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Package,
   RefreshCw,
   Settings,
-  ShoppingCart,
+  ShoppingBag,
+  Store,
   Users,
+  WifiOff,
 } from 'lucide-react';
-import { BarcodeScannerModal } from './components/BarcodeScannerModal';
-import { ReceiptModal } from './components/ReceiptModal';
-import { ToastStack } from './components/ToastStack';
-import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
-  buildCheckoutRequest,
-  buildUpsertProductRequest,
-  buildUpsertResellerRequest,
-  fetchAllFromGas,
-  pingGas,
-  postToGas,
-} from './services/gasApi';
+  buildPeriodSummary,
+  getCurrentPeriodJakarta,
+  getPreviousPeriod,
+} from './core/calculations';
 import {
-  CartItem,
-  ConnectionTestResult,
-  CustomerType,
-  OutboxEntry,
-  PaymentMethod,
-  PosSettings,
+  activateStoreProfile,
+  createStoreProfile,
+  executeAtomicCheckout,
+  findExistingStoreProfile,
+  getAllPeriodSheets,
+  getAllProducts,
+  getAllResellers,
+  getAllStoreProfiles,
+  getAvailablePeriods,
+  getCartDraft,
+  getClosingLogForTargetPeriod,
+  getExpenseForPeriod,
+  getOrCreateConfig,
+  getPendingSyncQueue,
+  getStockMutationsByPeriod,
+  getTransactionItemsByPeriod,
+  getTransactionsByPeriod,
+  performLocalPeriodRotation,
+  queueAllLocalDataForCloudMigration,
+  recordQuickRestockMutation,
+  saveCartDraft,
+  saveExpenseForPeriod,
+  saveProductWithInitialStock,
+  saveReseller,
+  softDeleteProducts,
+  softDeleteResellers,
+  updateConfig,
+  updateStoreProfileName,
+} from './core/db';
+import {
+  clearAccessToken,
+  getAccessToken,
+  googleSignIn,
+  googleSignOut,
+  initAuth,
+} from './core/googleAuth';
+import { syncWithGoogleSheets } from './core/syncEngine';
+import {
+  ActiveTab,
+  AppConfig,
+  CartDraft,
+  ClosingLog,
+  MonthlyExpense,
+  PeriodSheetRecord,
   Product,
   Reseller,
-  SyncResult,
-  TabId,
+  StockMutation,
+  StoreProfile,
   ToastMessage,
   Transaction,
   TransactionItem,
-  UpsertProductPayload,
-} from './types/pos';
-import { generateTxId, playScanBeep } from './utils/format';
-import {
-  loadLastSyncedAt,
-  loadOutbox,
-  loadProducts,
-  loadResellers,
-  loadSettings,
-  loadTransactions,
-  saveLastSyncedAt,
-  saveOutbox,
-  saveProducts,
-  saveResellers,
-  saveSettings,
-  saveTransactions,
-} from './utils/storage';
-import { KasirView } from './views/KasirView';
-import { LaporanView } from './views/LaporanView';
-import { PengaturanView } from './views/PengaturanView';
-import { ProdukView } from './views/ProdukView';
-import { ResellerView } from './views/ResellerView';
+} from './core/types';
+import { OnboardingScreen } from './components/OnboardingScreen';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { StoreNameModal } from './components/StoreNameModal';
+import { ToastStack } from './components/ToastStack';
+import { KasirTab } from './components/tabs/KasirTab';
+import { LaporanTab } from './components/tabs/LaporanTab';
+import { PengaturanTab } from './components/tabs/PengaturanTab';
+import { ProdukTab } from './components/tabs/ProdukTab';
+import { ResellerTab } from './components/tabs/ResellerTab';
+import { useOnlineStatus } from './hooks/usePWAInstall';
 
-const NAV_ITEMS: Array<{ id: TabId; label: string; shortLabel: string; icon: React.FC<{ className?: string }> }> = [
-  { id: 'kasir', label: 'Kasir', shortLabel: 'Kasir', icon: ShoppingCart },
-  { id: 'produk', label: 'Produk', shortLabel: 'Produk', icon: Package },
-  { id: 'reseller', label: 'Reseller', shortLabel: 'Reseller', icon: Users },
-  { id: 'laporan', label: 'Laporan', shortLabel: 'Laporan', icon: BarChart3 },
-  { id: 'pengaturan', label: 'Pengaturan', shortLabel: 'Atur', icon: Settings },
+const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'kasir', label: 'Kasir', icon: ShoppingBag },
+  { id: 'produk', label: 'Produk', icon: Package },
+  { id: 'reseller', label: 'Reseller', icon: Users },
+  { id: 'laporan', label: 'Laporan', icon: BarChart3 },
+  { id: 'pengaturan', label: 'Atur', icon: Settings },
 ];
+
+interface StoreModalState {
+  open: boolean;
+  mode: 'onboarding' | 'create';
+  targetAppMode: 'offline' | 'google';
+  ownerKey: string;
+  accountHint?: string;
+  allowCancel: boolean;
+}
 
 export default function App() {
   const isOnline = useOnlineStatus();
 
-  const [activeTab, setActiveTab] = useState<TabId>('kasir');
-  const [settings, setSettings] = useState<PosSettings>(() => loadSettings());
-  const [products, setProducts] = useState<Product[]>(() => loadProducts());
-  const [resellers, setResellers] = useState<Reseller[]>(() => loadResellers());
-  const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions());
-  const [outbox, setOutbox] = useState<OutboxEntry[]>(() => loadOutbox());
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() => loadLastSyncedAt());
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [storeProfiles, setStoreProfiles] = useState<StoreProfile[]>([]);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('kasir');
+  const [reportPeriod, setReportPeriod] = useState<string>(getCurrentPeriodJakarta());
+  const [availablePeriods, setAvailablePeriods] = useState<string[]>([getCurrentPeriodJakarta()]);
 
+  const [products, setProducts] = useState<Product[]>([]);
+  const [resellers, setResellers] = useState<Reseller[]>([]);
+  const [allResellerIds, setAllResellerIds] = useState<string[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [txItems, setTxItems] = useState<TransactionItem[]>([]);
+  const [mutations, setMutations] = useState<StockMutation[]>([]);
+  const [expense, setExpense] = useState<MonthlyExpense>({
+    period: getCurrentPeriodJakarta(),
+    amount: 0,
+    notes: '',
+    updatedAt: '',
+  });
+  const [closingLog, setClosingLog] = useState<ClosingLog | null>(null);
+  const [periodSheets, setPeriodSheets] = useState<PeriodSheetRecord[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
+
+  const [cart, setCart] = useState<CartDraft>({
+    id: 'active',
+    priceTier: 'UMUM',
+    resellerId: '',
+    paymentMethod: 'Tunai',
+    cashPaidInput: '',
+    items: [],
+    updatedAt: '',
+  });
+
+  const [storeModal, setStoreModal] = useState<StoreModalState>({
+    open: false,
+    mode: 'onboarding',
+    targetAppMode: 'offline',
+    ownerKey: 'offline',
+    allowCancel: false,
+  });
+
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [isTesting, setIsTesting] = useState(false);
-  const [isSubmittingTx, setIsSubmittingTx] = useState(false);
-  const [lastTestResult, setLastTestResult] = useState<ConnectionTestResult | null>(null);
-  const [lastSyncResult, setLastSyncResult] = useState<SyncResult | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Modals
-  const [scannerMode, setScannerMode] = useState<'closed' | 'kasir' | 'produk'>('closed');
-  const [receiptTx, setReceiptTx] = useState<Transaction | null>(null);
-
-  // Cross-view intents
-  const [produkIntent, setProdukIntent] = useState<{ open: boolean; barcode?: string }>({ open: false });
-  const [scannedBarcodeForForm, setScannedBarcodeForForm] = useState<string | null>(null);
-
-  const syncingRef = useRef(false);
-  const hasAutoPulledRef = useRef(false);
-
-  const pushToast = useCallback((type: ToastMessage['type'], message: string) => {
+  const pushToast = useCallback((type: ToastMessage['type'], text: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
-    setTimeout(() => {
+    setToasts((prev) => [...prev.slice(-2), { id, type, text }]);
+    window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3800);
+    }, 3600);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Persist to localStorage whenever state updates
-  useEffect(() => saveSettings(settings), [settings]);
-  useEffect(() => saveProducts(products), [products]);
-  useEffect(() => saveResellers(resellers), [resellers]);
-  useEffect(() => saveTransactions(transactions), [transactions]);
-  useEffect(() => saveOutbox(outbox), [outbox]);
+  const refreshData = useCallback(async (targetReportPeriod?: string) => {
+    const cfg = await getOrCreateConfig();
+    const effectiveReportPeriod = targetReportPeriod ?? cfg.activePeriod;
+    const [
+      prods,
+      rsls,
+      rslsAll,
+      txs,
+      items,
+      muts,
+      exp,
+      cls,
+      sheets,
+      queue,
+      draft,
+      periods,
+      profiles,
+    ] = await Promise.all([
+      getAllProducts(false),
+      getAllResellers(false),
+      getAllResellers(true),
+      getTransactionsByPeriod(effectiveReportPeriod),
+      getTransactionItemsByPeriod(effectiveReportPeriod),
+      getStockMutationsByPeriod(effectiveReportPeriod),
+      getExpenseForPeriod(effectiveReportPeriod),
+      getClosingLogForTargetPeriod(effectiveReportPeriod),
+      getAllPeriodSheets(),
+      getPendingSyncQueue(),
+      getCartDraft(),
+      getAvailablePeriods(),
+      getAllStoreProfiles(),
+    ]);
 
-  const handleSaveSettings = (next: PosSettings) => {
-    setSettings(next);
-    pushToast('success', `Pengaturan disimpan (Device: ${next.deviceId})`);
-  };
+    setConfig(cfg);
+    setStoreProfiles(profiles);
+    setProducts(prods);
+    setResellers(rsls);
+    setAllResellerIds(rslsAll.map((r) => r.resellerId));
+    setTransactions(txs);
+    setTxItems(items);
+    setMutations(muts);
+    setExpense(exp);
+    setClosingLog(cls);
+    setPeriodSheets(sheets);
+    setPendingCount(queue.length);
+    setCart(draft);
+    setAvailablePeriods(periods);
+    setReportPeriod(effectiveReportPeriod);
+  }, []);
 
-  const handleTestConnection = async (urlOverride?: string) => {
-    const targetUrl = (urlOverride || settings.gasUrl).trim();
-    setIsTesting(true);
-    try {
-      const res = await pingGas(targetUrl);
-      setLastTestResult(res);
-      pushToast(res.ok ? 'success' : 'error', res.ok ? `Koneksi OK (${res.latencyMs} ms)` : res.message);
-    } finally {
-      setIsTesting(false);
-    }
-  };
-
-  const runFullSync = useCallback(
-    async (silent = false) => {
-      if (syncingRef.current) return;
-      if (!navigator.onLine) {
-        if (!silent) {
-          pushToast('warning', 'Sedang offline. Transaksi tetap tersimpan di antrean lokal.');
-        }
-        return;
-      }
-
-      syncingRef.current = true;
-      setIsSyncing(true);
-
-      let sentCount = 0;
-      let failedCount = 0;
-      const syncedTxIds = new Set<string>();
-      const remainingOutbox: OutboxEntry[] = [];
-
-      // 1. Flush PENDING outbox entries sequentially
-      const queueSnapshot = [...outbox];
-      for (const entry of queueSnapshot) {
-        try {
-          await postToGas(settings.gasUrl, entry.payload);
-          sentCount += 1;
-          if (entry.txId) syncedTxIds.add(entry.txId);
-        } catch (err) {
-          failedCount += 1;
-          remainingOutbox.push({
-            ...entry,
-            status: 'FAILED',
-            attempts: entry.attempts + 1,
-            lastError: err instanceof Error ? err.message : 'Gagal mengirim ke server.',
-          });
-        }
-      }
-
-      setOutbox(remainingOutbox);
-
-      if (syncedTxIds.size > 0) {
-        setTransactions((prev) =>
-          prev.map((tx) => (syncedTxIds.has(tx.Tx_ID) ? { ...tx, syncStatus: 'SYNCED' } : tx))
-        );
-      }
-
-      // 2. Pull latest snapshot from Google Apps Script
-      let pulledProducts = 0;
-      let pulledResellers = 0;
-      let pulledTransactions = 0;
-      let pullError: string | null = null;
-
+  // Boot: load IndexedDB, check automatic Asia/Jakarta month rollover, attach Auth listener
+  useEffect(() => {
+    let mounted = true;
+    const boot = async () => {
       try {
-        const pulled = await fetchAllFromGas(settings.gasUrl);
+        const cfg = await getOrCreateConfig();
+        const nowJakartaPeriod = getCurrentPeriodJakarta();
 
-        if (pulled.hasProductsKey) {
-          // Re-apply stock deduction for any checkout transactions still pending in outbox
-          const pendingCheckouts = remainingOutbox.filter((e) => e.action === 'checkout');
-          const pendingDeductions = new Map<string, number>();
-          for (const entry of pendingCheckouts) {
-            const items = Array.isArray(entry.payload.Items) ? entry.payload.Items : [];
-            for (const raw of items) {
-              if (raw && typeof raw === 'object') {
-                const it = raw as { Barcode?: string; qty?: number };
-                if (it.Barcode && Number.isFinite(Number(it.qty))) {
-                  pendingDeductions.set(
-                    it.Barcode,
-                    (pendingDeductions.get(it.Barcode) || 0) + Number(it.qty)
-                  );
-                }
-              }
-            }
-          }
-
-          const mergedProducts = pulled.products.map((p) => {
-            const deduct = pendingDeductions.get(p.Barcode) || 0;
-            return deduct > 0 ? { ...p, Stok: p.Stok - deduct } : p;
-          });
-          setProducts(mergedProducts);
-          pulledProducts = mergedProducts.length;
+        if (cfg.activePeriod && cfg.activePeriod < nowJakartaPeriod) {
+          const fromPeriod = getPreviousPeriod(nowJakartaPeriod);
+          await performLocalPeriodRotation(fromPeriod, nowJakartaPeriod);
         }
 
-        if (pulled.hasResellersKey) {
-          setResellers(pulled.resellers);
-          pulledResellers = pulled.resellers.length;
-        }
+        await refreshData();
+      } finally {
+        if (mounted) setIsLoading(false);
+      }
+    };
+    boot();
 
-        if (pulled.hasTransactionsKey) {
-          const remoteById = new Map<string, Transaction>();
-          for (const tx of pulled.transactions) remoteById.set(tx.Tx_ID, tx);
+    const unsub = initAuth((user, token) => {
+      setAccessToken(token);
+      if (user?.email) {
+        updateConfig({
+          googleAccountEmail: user.email,
+          googleAccountName: user.displayName ?? undefined,
+        }).then((next) => setConfig(next));
+      }
+    });
 
-          setTransactions((prev) => {
-            const pendingLocal = prev.filter(
-              (tx) => tx.syncStatus !== 'SYNCED' && !syncedTxIds.has(tx.Tx_ID) && !remoteById.has(tx.Tx_ID)
-            );
-            const combined = [...pendingLocal, ...pulled.transactions];
-            combined.sort((a, b) => new Date(b.Timestamp).getTime() - new Date(a.Timestamp).getTime());
-            return combined;
-          });
-          pulledTransactions = pulled.transactions.length;
-        }
-      } catch (err) {
-        pullError = err instanceof Error ? err.message : 'Gagal menarik data terbaru.';
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, [refreshData]);
+
+  // Helper to resolve an existing store profile for an account or offline mode
+  const resolveSavedProfileForMode = useCallback(
+    async (mode: 'offline' | 'google', email?: string): Promise<StoreProfile | null> => {
+      const normalizedEmail = email?.trim().toLowerCase();
+      if (mode === 'google' && normalizedEmail) {
+        const byEmail = await findExistingStoreProfile(normalizedEmail);
+        if (byEmail) return byEmail;
+        return null;
       }
 
-      const nowIso = new Date().toISOString();
-      if (!pullError) {
-        setLastSyncedAt(nowIso);
-        saveLastSyncedAt(nowIso);
+      // Offline mode: reuse profile belonging to the same Google account if present,
+      // otherwise reuse existing 'offline' profile without forcing re-entry.
+      if (normalizedEmail) {
+        const byEmail = await findExistingStoreProfile(normalizedEmail);
+        if (byEmail) return byEmail;
       }
+      const byOffline = await findExistingStoreProfile('offline');
+      if (byOffline) return byOffline;
 
-      const parts: string[] = [];
-      if (sentCount > 0) parts.push(`${sentCount} antrean terkirim`);
-      if (failedCount > 0) parts.push(`${failedCount} gagal kirim`);
-      if (!pullError) {
-        parts.push(`ditarik ${pulledProducts} produk, ${pulledResellers} reseller, ${pulledTransactions} transaksi`);
-      } else {
-        parts.push(`gagal tarik data: ${pullError}`);
-      }
-
-      const ok = failedCount === 0 && !pullError;
-      const message = parts.join(' · ') || 'Sinkronisasi selesai.';
-      setLastSyncResult({
-        ok,
-        sentCount,
-        failedCount,
-        pulledProducts,
-        pulledResellers,
-        pulledTransactions,
-        message,
-        syncedAt: nowIso,
-      });
-
-      if (!silent || sentCount > 0 || failedCount > 0) {
-        pushToast(ok ? 'success' : 'warning', message);
-      }
-
-      syncingRef.current = false;
-      setIsSyncing(false);
+      return null;
     },
-    [outbox, settings.gasUrl, pushToast]
+    []
   );
 
-  // Silent initial pull when online and cache is empty
-  useEffect(() => {
-    if (hasAutoPulledRef.current) return;
-    hasAutoPulledRef.current = true;
-    if (isOnline && products.length === 0 && resellers.length === 0 && transactions.length === 0) {
-      void runFullSync(true);
-    }
-  }, [isOnline, products.length, resellers.length, transactions.length, runFullSync]);
+  // Reload report data whenever user picks a different period in Laporan
+  const handleChangeReportPeriod = async (nextPeriod: string) => {
+    setReportPeriod(nextPeriod);
+    await refreshData(nextPeriod);
+  };
 
-  // Auto-sync when connectivity returns
-  useEffect(() => {
-    if (isOnline && settings.autoSyncOnOnline && outbox.length > 0) {
-      void runFullSync(true);
-    }
-  }, [isOnline, settings.autoSyncOnOnline, outbox.length, runFullSync]);
+  const handleChooseOffline = async () => {
+    const cfg = await getOrCreateConfig();
+    const existing = await resolveSavedProfileForMode('offline', cfg.googleAccountEmail);
 
-  const handleRetryOutboxItem = async (id: string) => {
-    const entry = outbox.find((e) => e.id === id);
-    if (!entry) return;
+    if (existing) {
+      await updateConfig({
+        appMode: 'offline',
+        storeId: existing.storeId,
+        storeName: existing.storeName,
+        isDefaultStoreName: existing.isDefaultStoreName,
+        hasCompletedStoreSetup: true,
+        activeOwnerKey: existing.ownerKey,
+      });
+      await refreshData(cfg.activePeriod);
+      pushToast('success', `Masuk Mode Offline · "${existing.storeName}".`);
+      return;
+    }
+
+    const ownerKey = cfg.googleAccountEmail?.trim().toLowerCase() || 'offline';
+    setStoreModal({
+      open: true,
+      mode: 'onboarding',
+      targetAppMode: 'offline',
+      ownerKey,
+      accountHint: cfg.googleAccountEmail
+        ? `Mode Offline (${cfg.googleAccountEmail})`
+        : 'Mode Offline (Tanpa Akun Google)',
+      allowCancel: true,
+    });
+  };
+
+  const handleConnectGoogle = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const { user, accessToken: token } = await googleSignIn();
+      setAccessToken(token);
+      const email = user.email?.trim().toLowerCase() || '';
+
+      const existing = await resolveSavedProfileForMode('google', email);
+      const cfg = await getOrCreateConfig();
+
+      if (existing) {
+        await updateConfig({
+          appMode: 'google',
+          googleAccountEmail: user.email ?? undefined,
+          googleAccountName: user.displayName ?? undefined,
+          storeId: existing.storeId,
+          storeName: existing.storeName,
+          isDefaultStoreName: existing.isDefaultStoreName,
+          hasCompletedStoreSetup: true,
+          activeOwnerKey: existing.ownerKey,
+        });
+        await refreshData(cfg.activePeriod);
+        pushToast('success', `Terhubung (${user.email}) · "${existing.storeName}".`);
+      } else {
+        await updateConfig({
+          googleAccountEmail: user.email ?? undefined,
+          googleAccountName: user.displayName ?? undefined,
+        });
+        setStoreModal({
+          open: true,
+          mode: 'onboarding',
+          targetAppMode: 'google',
+          ownerKey: email || 'google',
+          accountHint: user.email ? `Akun Google: ${user.email}` : 'Mode Cloud Sheets',
+          allowCancel: false,
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? 'Login Google dibatalkan atau pop-up diblokir. Izinkan pop-up lalu coba lagi.'
+          : 'Gagal terhubung ke akun Google.';
+      setAuthNotice(msg);
+      pushToast('error', msg);
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleOpenCreateStoreFromOnboarding = () => {
+    const ownerKey = config?.googleAccountEmail?.trim().toLowerCase() || 'offline';
+    setStoreModal({
+      open: true,
+      mode: 'create',
+      targetAppMode: config?.googleAccountEmail ? 'google' : 'offline',
+      ownerKey,
+      accountHint: config?.googleAccountEmail
+        ? `Profil baru untuk ${config.googleAccountEmail}`
+        : 'Profil toko offline baru',
+      allowCancel: true,
+    });
+  };
+
+  const handleOpenCreateStoreFromSettings = () => {
+    if (!config) return;
+    const ownerKey =
+      config.appMode === 'google' && config.googleAccountEmail
+        ? config.googleAccountEmail.trim().toLowerCase()
+        : config.activeOwnerKey || 'offline';
+    setStoreModal({
+      open: true,
+      mode: 'create',
+      targetAppMode: config.appMode === 'google' ? 'google' : 'offline',
+      ownerKey,
+      accountHint:
+        config.appMode === 'google' && config.googleAccountEmail
+          ? `Akun Google: ${config.googleAccountEmail}`
+          : 'Mode Offline (ID Toko Baru)',
+      allowCancel: true,
+    });
+  };
+
+  const handleSaveStoreModal = async (payload: {
+    storeName: string;
+    isDefaultStoreName: boolean;
+  }) => {
+    const cfg = await getOrCreateConfig();
+    const enqueueSync = storeModal.targetAppMode === 'google';
+    const { profile } = await createStoreProfile({
+      storeName: payload.storeName,
+      isDefaultStoreName: payload.isDefaultStoreName,
+      ownerKey: storeModal.ownerKey,
+      activePeriod: cfg.activePeriod,
+      enqueueSync,
+    });
+    await updateConfig({
+      appMode: storeModal.targetAppMode,
+    });
+    setStoreModal((prev) => ({ ...prev, open: false }));
+    await refreshData(cfg.activePeriod);
+    pushToast(
+      'success',
+      payload.isDefaultStoreName
+        ? `Toko disimpan dengan nama default "${profile.storeName}".`
+        : `Toko "${profile.storeName}" (${profile.storeId}) berhasil dibuat.`
+    );
+  };
+
+  const handleUpdateStoreNameInSettings = async (payload: {
+    storeName: string;
+    isDefaultStoreName: boolean;
+  }) => {
+    if (!config) return;
+    const enqueueSync = config.appMode === 'google';
+    const { profile } = await updateStoreProfileName({
+      storeId: config.storeId || undefined,
+      storeName: payload.storeName,
+      isDefaultStoreName: payload.isDefaultStoreName,
+      ownerKey:
+        config.appMode === 'google' && config.googleAccountEmail
+          ? config.googleAccountEmail.trim().toLowerCase()
+          : config.activeOwnerKey || 'offline',
+      activePeriod: config.activePeriod,
+      enqueueSync,
+    });
+    await refreshData(reportPeriod);
+    pushToast(
+      'success',
+      enqueueSync
+        ? `Nama warung diubah ke "${profile.storeName}" dan masuk antrean sync PENDING.`
+        : `Nama warung berhasil diubah ke "${profile.storeName}".`
+    );
+  };
+
+  const handleSwitchStoreProfile = async (storeId: string) => {
+    const updated = await activateStoreProfile(storeId);
+    if (updated) {
+      await refreshData(reportPeriod);
+      pushToast('info', `Berpindah ke profil "${updated.storeName}".`);
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    await googleSignOut();
+    setAccessToken(null);
+    const next = await updateConfig({ appMode: 'offline' });
+    setConfig(next);
+    pushToast('info', 'Beralih ke Mode Offline. Data lokal tetap utuh.');
+  };
+
+  const handleSyncNow = async () => {
+    if (!config) return;
+    const token = accessToken || getAccessToken();
+    if (!token) {
+      pushToast('warning', 'Sesi Google berakhir. Silakan masuk ulang akun Google.');
+      return;
+    }
     if (!navigator.onLine) {
-      pushToast('warning', 'Perangkat masih offline.');
+      pushToast('warning', 'Sedang offline. Sinkronisasi akan dilakukan saat internet tersedia.');
       return;
     }
     setIsSyncing(true);
     try {
-      await postToGas(settings.gasUrl, entry.payload);
-      setOutbox((prev) => prev.filter((e) => e.id !== id));
-      if (entry.txId) {
-        setTransactions((prev) =>
-          prev.map((tx) => (tx.Tx_ID === entry.txId ? { ...tx, syncStatus: 'SYNCED' } : tx))
-        );
-      }
-      pushToast('success', `Berhasil kirim: ${entry.label}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal mengirim.';
-      setOutbox((prev) =>
-        prev.map((e) =>
-          e.id === id ? { ...e, status: 'FAILED', attempts: e.attempts + 1, lastError: msg } : e
-        )
+      const result = await syncWithGoogleSheets(config.activePeriod, token);
+      await refreshData(config.activePeriod);
+      pushToast(
+        'success',
+        `Sinkron selesai (${result.spreadsheetName}). Tarik: ${result.pulledTransactions} tx · Kirim: ${result.pushedCount} baris.`
       );
-      pushToast('error', `Gagal kirim ulang: ${msg}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi.';
+      if (msg.includes('Sesi Google berakhir')) {
+        clearAccessToken();
+        setAccessToken(null);
+      }
+      pushToast('error', msg);
     } finally {
       setIsSyncing(false);
     }
   };
 
-  const handleRemoveOutboxItem = (id: string) => {
-    setOutbox((prev) => prev.filter((e) => e.id !== id));
-    pushToast('info', 'Item dihapus dari antrean lokal.');
+  const handleMigrateLocalToCloud = async () => {
+    if (!config) return;
+    const count = await queueAllLocalDataForCloudMigration(config.activePeriod);
+    pushToast('info', `${count} data lokal dimasukkan ke antrean upload...`);
+    await handleSyncNow();
   };
 
-  const handleClearCache = () => {
-    setProducts([]);
-    setResellers([]);
-    setTransactions((prev) => prev.filter((tx) => tx.syncStatus !== 'SYNCED'));
-    setLastSyncedAt(null);
-    pushToast('info', 'Cache lokal dibersihkan. Tekan Sync untuk menarik ulang.');
+  const handleSaveProduct = async (
+    product: Product,
+    isNew: boolean,
+    stockDelta?: number
+  ) => {
+    if (!config) return;
+    await saveProductWithInitialStock(
+      product,
+      config.deviceId,
+      config.activePeriod,
+      isNew,
+      stockDelta
+    );
+    await refreshData(reportPeriod);
   };
 
-  // Upsert product (optimistic local + GAS POST or offline outbox)
-  const handleUpsertProduct = async (payload: UpsertProductPayload): Promise<boolean> => {
-    const reqPayload = buildUpsertProductRequest(payload);
+  const handleDeleteProducts = async (productIds: string[]) => {
+    if (!config) return;
+    await softDeleteProducts(productIds, config.activePeriod);
+    await refreshData(reportPeriod);
+  };
 
-    // Optimistic local state update
-    setProducts((prev) => {
-      const idx = prev.findIndex((p) => p.Barcode.toLowerCase() === payload.Barcode.toLowerCase());
-      if (idx >= 0) {
-        const existing = prev[idx];
-        const nextStock =
-          payload.mode === 'add_stock'
-            ? existing.Stok + (payload.stock_delta || 0)
-            : typeof payload.Stok === 'number'
-              ? payload.Stok
-              : existing.Stok;
-        const updated = [...prev];
-        updated[idx] = {
-          ...existing,
-          Nama_Produk: payload.Nama_Produk || existing.Nama_Produk,
-          Harga_Modal: payload.Harga_Modal,
-          Harga_Umum: payload.Harga_Umum,
-          Harga_Reseller: payload.Harga_Reseller,
-          Stok: nextStock,
-          updatedAt: new Date().toISOString(),
-        };
-        return updated;
-      }
-      return [
-        {
-          Barcode: payload.Barcode,
-          Nama_Produk: payload.Nama_Produk,
-          Harga_Modal: payload.Harga_Modal,
-          Harga_Umum: payload.Harga_Umum,
-          Harga_Reseller: payload.Harga_Reseller,
-          Stok: typeof payload.Stok === 'number' ? payload.Stok : payload.stock_delta || 0,
-          updatedAt: new Date().toISOString(),
-        },
-        ...prev,
-      ];
+  const handleQuickRestock = async (productId: string, qty: number, note: string) => {
+    if (!config) return;
+    await recordQuickRestockMutation({
+      productId,
+      qtyAdded: qty,
+      note,
+      deviceId: config.deviceId,
+      activePeriod: config.activePeriod,
     });
-
-    if (!navigator.onLine) {
-      setOutbox((prev) => [
-        ...prev,
-        {
-          id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          action: 'upsert_product',
-          createdAt: new Date().toISOString(),
-          attempts: 0,
-          status: 'PENDING',
-          label:
-            payload.mode === 'add_stock'
-              ? `Stok ${payload.Nama_Produk} (${(payload.stock_delta || 0) >= 0 ? '+' : ''}${payload.stock_delta})`
-              : `Produk ${payload.Nama_Produk}`,
-          payload: reqPayload,
-        },
-      ]);
-      pushToast('warning', `Tersimpan lokal (antrean PENDING): ${payload.Nama_Produk}`);
-      return true;
-    }
-
-    try {
-      await postToGas(settings.gasUrl, reqPayload);
-      pushToast('success', `Produk tersimpan di Google Sheets: ${payload.Nama_Produk}`);
-      return true;
-    } catch {
-      setOutbox((prev) => [
-        ...prev,
-        {
-          id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          action: 'upsert_product',
-          createdAt: new Date().toISOString(),
-          attempts: 1,
-          status: 'PENDING',
-          label:
-            payload.mode === 'add_stock'
-              ? `Stok ${payload.Nama_Produk} (${(payload.stock_delta || 0) >= 0 ? '+' : ''}${payload.stock_delta})`
-              : `Produk ${payload.Nama_Produk}`,
-          payload: reqPayload,
-        },
-      ]);
-      pushToast('warning', `Gagal kirim ke server. Masuk antrean PENDING: ${payload.Nama_Produk}`);
-      return true;
-    }
+    await refreshData(reportPeriod);
   };
 
-  // Upsert reseller (optimistic local + GAS POST or offline outbox)
-  const handleUpsertReseller = async (reseller: Reseller): Promise<boolean> => {
-    const reqPayload = buildUpsertResellerRequest(reseller, settings.deviceId);
-
-    setResellers((prev) => {
-      const idx = prev.findIndex((r) => r.ID_Reseller.toLowerCase() === reseller.ID_Reseller.toLowerCase());
-      if (idx >= 0) {
-        const updated = [...prev];
-        updated[idx] = reseller;
-        return updated;
-      }
-      return [reseller, ...prev];
-    });
-
-    if (!navigator.onLine) {
-      setOutbox((prev) => [
-        ...prev,
-        {
-          id: `res-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          action: 'upsert_reseller',
-          createdAt: new Date().toISOString(),
-          attempts: 0,
-          status: 'PENDING',
-          label: `Reseller ${reseller.Nama_Reseller} (${reseller.ID_Reseller})`,
-          payload: reqPayload,
-        },
-      ]);
-      pushToast('warning', `Reseller disimpan lokal (antrean PENDING): ${reseller.Nama_Reseller}`);
-      return true;
-    }
-
-    try {
-      await postToGas(settings.gasUrl, reqPayload);
-      pushToast('success', `Reseller tersimpan di Google Sheets: ${reseller.Nama_Reseller}`);
-      return true;
-    } catch {
-      setOutbox((prev) => [
-        ...prev,
-        {
-          id: `res-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          action: 'upsert_reseller',
-          createdAt: new Date().toISOString(),
-          attempts: 1,
-          status: 'PENDING',
-          label: `Reseller ${reseller.Nama_Reseller} (${reseller.ID_Reseller})`,
-          payload: reqPayload,
-        },
-      ]);
-      pushToast('warning', `Gagal kirim ke server. Reseller masuk antrean PENDING.`);
-      return true;
-    }
+  const handleSaveReseller = async (reseller: Reseller) => {
+    if (!config) return;
+    await saveReseller(reseller, config.activePeriod);
+    await refreshData(reportPeriod);
   };
 
-  // Checkout transaction (offline-first with local stock decrement)
-  const handleCheckout = async (input: {
-    cart: CartItem[];
-    customerType: CustomerType;
-    reseller: Reseller | null;
-    paymentMethod: PaymentMethod;
-    paidAmount: number;
-    note: string;
-  }): Promise<boolean> => {
-    setIsSubmittingTx(true);
-    try {
-      const now = new Date();
-      const txId = generateTxId(settings.deviceId, now);
+  const handleDeleteResellers = async (resellerIds: string[]) => {
+    if (!config) return;
+    await softDeleteResellers(resellerIds, config.activePeriod);
+    await refreshData(reportPeriod);
+  };
 
-      const items: TransactionItem[] = input.cart.map((c) => {
-        const hargaSatuan =
-          input.customerType === 'RESELLER'
-            ? c.Harga_Reseller > 0
-              ? c.Harga_Reseller
-              : c.Harga_Umum
-            : c.Harga_Umum;
-        return {
-          Barcode: c.Barcode,
-          Nama_Produk: c.Nama_Produk,
-          qty: c.qty,
-          harga_satuan: hargaSatuan,
-          harga_modal: c.Harga_Modal,
-          subtotal: hargaSatuan * c.qty,
-          hpp_subtotal: c.Harga_Modal * c.qty,
-        };
-      });
-
-      const totalQty = items.reduce((s, it) => s + it.qty, 0);
-      const omzet = items.reduce((s, it) => s + it.subtotal, 0);
-      const modal = items.reduce((s, it) => s + it.hpp_subtotal, 0);
-      const laba = omzet - modal;
-      const bayar = input.paymentMethod === 'Tunai' ? Math.max(omzet, input.paidAmount) : omzet;
-      const kembalian = Math.max(0, bayar - omzet);
-
-      const newTx: Transaction = {
-        Tx_ID: txId,
-        Timestamp: now.toISOString(),
-        Device_ID: settings.deviceId,
-        Tipe_Pembeli: input.customerType,
-        ID_Reseller: input.reseller?.ID_Reseller || '',
-        Nama_Reseller: input.reseller?.Nama_Reseller || '',
-        Metode_Bayar: input.paymentMethod,
-        Total_Qty: totalQty,
-        Omzet: omzet,
-        Modal_HPP: modal,
-        Laba_Kotor: laba,
-        Bayar: bayar,
-        Kembalian: kembalian,
-        Catatan: input.note || undefined,
-        Items: items,
-        syncStatus: 'PENDING',
+  const handleUpdateCart = useCallback(
+    (next: Omit<CartDraft, 'id' | 'updatedAt'>) => {
+      const full: CartDraft = {
+        ...next,
+        id: 'active',
+        updatedAt: new Date().toISOString(),
       };
+      setCart(full);
+      saveCartDraft(next).catch(() => {});
+    },
+    []
+  );
 
-      // Cut local stock immediately
-      const qtyByBarcode = new Map<string, number>();
-      for (const it of items) {
-        qtyByBarcode.set(it.Barcode, (qtyByBarcode.get(it.Barcode) || 0) + it.qty);
-      }
-      setProducts((prev) =>
-        prev.map((p) => {
-          const d = qtyByBarcode.get(p.Barcode);
-          return d ? { ...p, Stok: p.Stok - d } : p;
-        })
-      );
-
-      setCart([]);
-
-      const reqPayload = buildCheckoutRequest(newTx);
-
-      if (!navigator.onLine) {
-        setTransactions((prev) => [newTx, ...prev]);
-        setOutbox((prev) => [
-          ...prev,
-          {
-            id: `tx-${txId}`,
-            action: 'checkout',
-            createdAt: now.toISOString(),
-            attempts: 0,
-            status: 'PENDING',
-            label: `Transaksi ${txId} (${totalQty} item)`,
-            txId,
-            payload: reqPayload,
-          },
-        ]);
-        setReceiptTx(newTx);
-        pushToast('warning', `Transaksi offline masuk antrean PENDING: ${txId}`);
-        return true;
-      }
-
-      try {
-        await postToGas(settings.gasUrl, reqPayload);
-        const syncedTx: Transaction = { ...newTx, syncStatus: 'SYNCED' };
-        setTransactions((prev) => [syncedTx, ...prev]);
-        setReceiptTx(syncedTx);
-        pushToast('success', `Transaksi terkirim: ${txId}`);
-        return true;
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Gagal kirim ke server.';
-        setTransactions((prev) => [newTx, ...prev]);
-        setOutbox((prev) => [
-          ...prev,
-          {
-            id: `tx-${txId}`,
-            action: 'checkout',
-            createdAt: now.toISOString(),
-            attempts: 1,
-            status: 'PENDING',
-            lastError: errMsg,
-            label: `Transaksi ${txId} (${totalQty} item)`,
-            txId,
-            payload: reqPayload,
-          },
-        ]);
-        setReceiptTx(newTx);
-        pushToast('warning', `Gagal kirim. Tersimpan di antrean PENDING: ${txId}`);
-        return true;
-      }
-    } finally {
-      setIsSubmittingTx(false);
-    }
+  const handleCheckout = async () => {
+    const cashPaid = Number(cart.cashPaidInput.replace(/[^\d]/g, '')) || 0;
+    const result = await executeAtomicCheckout({
+      priceTier: cart.priceTier,
+      resellerId: cart.resellerId,
+      paymentMethod: cart.paymentMethod,
+      cashPaid,
+      items: cart.items,
+    });
+    await refreshData(reportPeriod);
+    return { transaction: result.transaction, items: result.items };
   };
 
-  // Barcode scan handler
-  const handleBarcodeDetected = (rawCode: string) => {
-    const code = rawCode.trim();
-    if (!code) return;
+  const handleSaveConfig = async (patch: Partial<AppConfig>) => {
+    const next = await updateConfig(patch);
+    setConfig(next);
+  };
 
-    if (scannerMode === 'produk') {
-      setScannedBarcodeForForm(code);
-      return;
-    }
+  const handleSaveExpense = async (amount: number, notes: string) => {
+    if (!config) return;
+    await saveExpenseForPeriod(config.activePeriod, amount, notes);
+    await refreshData(reportPeriod);
+  };
 
-    // Kasir mode: find product & add to cart
-    const match = products.find((p) => p.Barcode.toLowerCase() === code.toLowerCase());
-    if (match) {
-      setCart((prev) => {
-        const idx = prev.findIndex((c) => c.Barcode === match.Barcode);
-        if (idx >= 0) {
-          const updated = [...prev];
-          updated[idx] = { ...updated[idx], qty: updated[idx].qty + 1, stokTersedia: match.Stok };
-          return updated;
-        }
-        return [
-          ...prev,
-          {
-            Barcode: match.Barcode,
-            Nama_Produk: match.Nama_Produk,
-            Harga_Modal: match.Harga_Modal,
-            Harga_Umum: match.Harga_Umum,
-            Harga_Reseller: match.Harga_Reseller,
-            qty: 1,
-            stokTersedia: match.Stok,
-          },
-        ];
-      });
-      pushToast('success', `Scan berhasil: ${match.Nama_Produk}`);
+  const handleManualClosePeriod = async (fromPeriod: string, toPeriod: string) => {
+    const res = await performLocalPeriodRotation(fromPeriod, toPeriod);
+    await refreshData(toPeriod);
+    if (res.alreadyClosed) {
+      pushToast('info', `Periode ${fromPeriod} -> ${toPeriod} sudah pernah ditutup sebelumnya.`);
     } else {
-      playScanBeep(false);
-      pushToast('warning', `Barcode ${code} belum terdaftar. Membuka form produk.`);
-      setProdukIntent({ open: true, barcode: code });
-      setActiveTab('produk');
+      pushToast(
+        'success',
+        `Tutup buku berhasil (${res.closingLog.closingKey}). Periode aktif kini ${toPeriod}.`
+      );
     }
   };
 
-  const pendingCount = outbox.length;
+  const activePeriodGrossProfit = useMemo(() => {
+    if (!config) return 0;
+    const s = buildPeriodSummary(
+      config.activePeriod,
+      transactions.filter((t) => t.period === config.activePeriod),
+      expense.amount,
+      closingLog?.snapshot ?? null
+    );
+    return s.labaKotor;
+  }, [config, transactions, expense.amount, closingLog]);
+
+  const activeSheet = useMemo(
+    () => periodSheets.find((s) => s.period === config?.activePeriod),
+    [periodSheets, config?.activePeriod]
+  );
+
+  const existingOnboardingProfile = useMemo(() => {
+    const email = config?.googleAccountEmail?.trim().toLowerCase();
+    if (email) {
+      const byEmail = storeProfiles.find((p) => p.ownerKey === email);
+      if (byEmail) return byEmail;
+    }
+    return storeProfiles.find((p) => p.ownerKey === 'offline') ?? null;
+  }, [storeProfiles, config?.googleAccountEmail]);
+
+  if (isLoading || !config) {
+    return (
+      <div className="min-h-screen bg-[#F6F7F8] flex flex-col items-center justify-center gap-3 text-[#52605B]">
+        <RefreshCw className="h-6 w-6 animate-spin text-[#0F6B4D]" />
+        <span className="text-sm font-medium">Menyiapkan database lokal WarungPOS...</span>
+      </div>
+    );
+  }
+
+  if (config.appMode === null) {
+    return (
+      <>
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        <OnboardingScreen
+          isSigningIn={isSigningIn}
+          notice={authNotice}
+          hasExistingProfile={Boolean(existingOnboardingProfile)}
+          existingStoreName={existingOnboardingProfile?.storeName}
+          onChooseOffline={handleChooseOffline}
+          onChooseGoogle={handleConnectGoogle}
+          onCreateNewStore={handleOpenCreateStoreFromOnboarding}
+        />
+        <StoreNameModal
+          open={storeModal.open}
+          mode={storeModal.mode}
+          accountHint={storeModal.accountHint}
+          allowCancel={storeModal.allowCancel}
+          onSave={handleSaveStoreModal}
+          onCancel={() => setStoreModal((prev) => ({ ...prev, open: false }))}
+        />
+      </>
+    );
+  }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F4F5F7] text-[#0F172A]">
-      {/* Top Bar Contract: [Brand wordmark] — [5 single-line nav links] — [1 primary action] */}
-      <header className="sticky top-0 z-30 h-[56px] border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6 lg:gap-8">
-          {/* Zone 1: Single wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('kasir')}
-            className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            {settings.storeName || 'KasoPOS'}
-          </button>
+    <div className="min-h-screen bg-[#F6F7F8] text-[#14201C] flex flex-col">
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
-          {/* Zone 2: Desktop single-line nav links */}
-          <nav className="hidden items-center gap-6 lg:flex" aria-label="Menu utama">
-            {NAV_ITEMS.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`relative flex h-[56px] items-center text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    active ? 'text-slate-900' : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  {item.id === 'pengaturan' && pendingCount > 0 && (
-                    <span className="ml-1 font-mono text-xs text-amber-700 tabular-nums">
-                      ({pendingCount})
-                    </span>
-                  )}
-                  {active && (
-                    <span className="absolute inset-x-0 bottom-0 h-[2px] bg-emerald-600" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Single primary action */}
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              disabled={isSyncing}
-              onClick={() => void runFullSync(false)}
-              className={`flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                pendingCount > 0
-                  ? 'bg-amber-600 text-white hover:bg-amber-700'
-                  : 'bg-slate-900 text-white hover:bg-slate-800'
-              }`}
-              title={isOnline ? 'Sinkronkan antrean & tarik data terbaru' : 'Sedang offline'}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>
-                {isSyncing
-                  ? 'Sync…'
-                  : pendingCount > 0
-                    ? `Sync (${pendingCount})`
-                    : isOnline
-                      ? 'Sync'
-                      : 'Offline'}
-              </span>
-            </button>
+      {/* Top App Bar (compact, clean 3-zone contract) */}
+      <header className="sticky top-0 z-30 h-14 border-b border-[#E2E7EB] bg-white/95 backdrop-blur-md px-4 lg:px-6 flex items-center justify-between gap-4 pt-safe">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0F6B4D] text-white">
+            <Store className="h-4 w-4" />
           </div>
+          <span className="font-display text-base font-bold tracking-tight truncate whitespace-nowrap">
+            {config.storeName}
+          </span>
         </div>
-      </header>
 
-      {/* Main Content */}
-      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 pt-4 pb-24 sm:px-6 sm:pt-5 lg:pb-10">
-        {!isOnline && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
-            <span>
-              <strong>Mode Offline</strong> — Transaksi tetap disimpan ke antrean PENDING & stok lokal dipotong sementara.
-            </span>
-            {pendingCount > 0 && (
-              <span className="font-mono font-semibold tabular-nums whitespace-nowrap shrink-0">
-                {pendingCount} PENDING
-              </span>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'kasir' && (
-          <KasirView
-            products={products}
-            resellers={resellers}
-            deviceId={settings.deviceId}
-            isOnline={isOnline}
-            isSubmitting={isSubmittingTx}
-            cart={cart}
-            setCart={setCart}
-            onOpenScanner={() => setScannerMode('kasir')}
-            onQuickAddProduct={(code) => {
-              setProdukIntent({ open: true, barcode: code });
-              setActiveTab('produk');
-            }}
-            onGoToResellers={() => setActiveTab('reseller')}
-            onCheckout={handleCheckout}
-            onNotify={pushToast}
-          />
-        )}
-
-        {activeTab === 'produk' && (
-          <ProdukView
-            products={products}
-            deviceId={settings.deviceId}
-            initialBarcode={produkIntent.barcode}
-            initialOpenForm={produkIntent.open}
-            onClearInitialIntent={() => setProdukIntent({ open: false })}
-            onOpenScannerForForm={() => setScannerMode('produk')}
-            scannedBarcodeForForm={scannedBarcodeForForm}
-            onClearScannedBarcode={() => setScannedBarcodeForForm(null)}
-            onUpsertProduct={handleUpsertProduct}
-          />
-        )}
-
-        {activeTab === 'reseller' && (
-          <ResellerView
-            resellers={resellers}
-            transactions={transactions}
-            onUpsertReseller={handleUpsertReseller}
-          />
-        )}
-
-        {activeTab === 'laporan' && (
-          <LaporanView
-            transactions={transactions}
-            onOpenReceipt={(tx) => setReceiptTx(tx)}
-          />
-        )}
-
-        {activeTab === 'pengaturan' && (
-          <PengaturanView
-            settings={settings}
-            onSaveSettings={handleSaveSettings}
-            isOnline={isOnline}
-            isSyncing={isSyncing}
-            isTesting={isTesting}
-            lastSyncedAt={lastSyncedAt}
-            lastTestResult={lastTestResult}
-            lastSyncResult={lastSyncResult}
-            outbox={outbox}
-            cachedCounts={{
-              products: products.length,
-              resellers: resellers.length,
-              transactions: transactions.length,
-            }}
-            onTestConnection={handleTestConnection}
-            onManualSync={() => runFullSync(false)}
-            onRetryOutboxItem={handleRetryOutboxItem}
-            onRemoveOutboxItem={handleRemoveOutboxItem}
-            onClearCache={handleClearCache}
-          />
-        )}
-      </main>
-
-      {/* Mobile Bottom Tab Navigation (h=60px, total sticky mobile = 56+60 = 116px < 15% of 844px) */}
-      <nav
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-sm pb-safe lg:hidden"
-        aria-label="Navigasi bawah"
-      >
-        <div className="grid h-[60px] grid-cols-5 items-center">
+        {/* Desktop navigation */}
+        <nav className="hidden lg:flex items-center gap-1" aria-label="Menu utama">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -812,47 +673,159 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`relative flex h-full flex-col items-center justify-center gap-0.5 transition-colors ${
-                  active ? 'text-emerald-700' : 'text-slate-500 hover:text-slate-900'
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition ${
+                  active
+                    ? 'bg-[#E8F3EE] text-[#0F6B4D]'
+                    : 'text-[#52605B] hover:bg-slate-100 hover:text-[#14201C]'
                 }`}
               >
-                <Icon className="h-5 w-5" />
-                <span className="text-[11px] font-medium leading-none">
-                  {item.shortLabel}
+                <Icon className="h-4 w-4" />
+                <span>{item.label === 'Atur' ? 'Pengaturan' : item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {!isOnline && (
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 whitespace-nowrap">
+              <WifiOff className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Offline</span>
+            </span>
+          )}
+          <div className="hidden sm:block">
+            <PWAInstallButton compact />
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('pengaturan')}
+            className="text-xs font-mono font-semibold text-[#52605B] hover:text-[#0F6B4D] whitespace-nowrap"
+            title="Periode aktif & perangkat"
+          >
+            {config.activePeriod} · {config.deviceId}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 lg:px-6 pt-4 pb-20 lg:pb-8">
+        {activeTab === 'kasir' && (
+          <KasirTab
+            products={products}
+            resellers={resellers}
+            cart={cart}
+            storeName={config.storeName}
+            onUpdateCart={handleUpdateCart}
+            onCheckout={handleCheckout}
+            onToast={pushToast}
+            onGoToProducts={() => setActiveTab('produk')}
+          />
+        )}
+
+        {activeTab === 'produk' && (
+          <ProdukTab
+            products={products}
+            deviceId={config.deviceId}
+            activePeriod={config.activePeriod}
+            defaultMinStock={config.defaultMinStock}
+            onSaveProduct={handleSaveProduct}
+            onDeleteProducts={handleDeleteProducts}
+            onToast={pushToast}
+          />
+        )}
+
+        {activeTab === 'reseller' && (
+          <ResellerTab
+            resellers={resellers}
+            allResellerIds={allResellerIds}
+            onSaveReseller={handleSaveReseller}
+            onDeleteResellers={handleDeleteResellers}
+            onToast={pushToast}
+          />
+        )}
+
+        {activeTab === 'laporan' && (
+          <LaporanTab
+            period={reportPeriod}
+            activePeriod={config.activePeriod}
+            availablePeriods={availablePeriods}
+            onChangePeriod={handleChangeReportPeriod}
+            products={products}
+            resellers={resellers}
+            transactions={transactions}
+            items={txItems}
+            mutations={mutations}
+            expense={expense}
+            closingLog={closingLog}
+            defaultMinStock={config.defaultMinStock}
+            onQuickRestock={handleQuickRestock}
+            onToast={pushToast}
+          />
+        )}
+
+        {activeTab === 'pengaturan' && (
+          <PengaturanTab
+            config={config}
+            storeProfiles={storeProfiles}
+            expense={expense}
+            grossProfitThisPeriod={activePeriodGrossProfit}
+            pendingCount={pendingCount}
+            isOnline={isOnline}
+            hasAccessToken={Boolean(accessToken)}
+            isSyncing={isSyncing}
+            isSigningIn={isSigningIn}
+            activeSheet={activeSheet}
+            onSaveConfig={handleSaveConfig}
+            onUpdateStoreName={handleUpdateStoreNameInSettings}
+            onOpenCreateStoreModal={handleOpenCreateStoreFromSettings}
+            onSwitchStoreProfile={handleSwitchStoreProfile}
+            onSaveExpense={handleSaveExpense}
+            onConnectGoogle={handleConnectGoogle}
+            onDisconnectGoogle={handleDisconnectGoogle}
+            onSyncNow={handleSyncNow}
+            onMigrateLocalToCloud={handleMigrateLocalToCloud}
+            onManualClosePeriod={handleManualClosePeriod}
+            onToast={pushToast}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar (thumb-zone ergonomic, 5 tabs) */}
+      <nav
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#E2E7EB] bg-white/95 backdrop-blur-md pb-safe"
+        aria-label="Navigasi bawah"
+      >
+        <div className="grid grid-cols-5 h-16">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition ${
+                  active ? 'text-[#0F6B4D]' : 'text-[#52605B]'
+                }`}
+              >
+                <Icon className={`h-5 w-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                <span className={`text-[10px] tracking-tight ${active ? 'font-bold' : 'font-medium'}`}>
+                  {item.label}
                 </span>
-                {item.id === 'pengaturan' && pendingCount > 0 && (
-                  <span className="absolute top-1.5 right-3 font-mono text-[10px] font-bold text-amber-700 tabular-nums">
-                    {pendingCount}
-                  </span>
-                )}
               </button>
             );
           })}
         </div>
       </nav>
 
-      {/* Barcode Scanner Modal */}
-      <BarcodeScannerModal
-        open={scannerMode !== 'closed'}
-        title={scannerMode === 'produk' ? 'Scan Kamera Barcode Produk' : 'Scan Kamera Barcode Kasir'}
-        subtitle={
-          scannerMode === 'produk'
-            ? 'Hasil scan langsung masuk ke field Barcode'
-            : 'Produk yang terbaca langsung masuk keranjang'
-        }
-        onClose={() => setScannerMode('closed')}
-        onDetected={handleBarcodeDetected}
+      <StoreNameModal
+        open={storeModal.open}
+        mode={storeModal.mode}
+        accountHint={storeModal.accountHint}
+        allowCancel={storeModal.allowCancel}
+        onSave={handleSaveStoreModal}
+        onCancel={() => setStoreModal((prev) => ({ ...prev, open: false }))}
       />
-
-      {/* Receipt Modal */}
-      <ReceiptModal
-        transaction={receiptTx}
-        storeName={settings.storeName || 'KasoPOS'}
-        onClose={() => setReceiptTx(null)}
-      />
-
-      {/* Toast Notifications */}
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }
