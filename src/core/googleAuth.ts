@@ -1,9 +1,10 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithPopup,
+  signInWithRedirect,
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -24,9 +25,23 @@ provider.setCustomParameters({
   prompt: 'select_account',
 });
 
-// Keep access token strictly in memory (never localStorage / sessionStorage)
 let cachedAccessToken: string | null = null;
 let isSigningIn = false;
+
+export async function consumeAuthRedirectResult(): Promise<{
+  user: User;
+  accessToken: string | null;
+} | null> {
+  const result = await getRedirectResult(auth);
+  if (!result) return null;
+
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const token = credential?.accessToken ?? null;
+  if (token) {
+    cachedAccessToken = token;
+  }
+  return { user: result.user, accessToken: token };
+}
 
 export function initAuth(
   onAuthUpdate: (user: User | null, token: string | null) => void
@@ -36,7 +51,6 @@ export function initAuth(
       if (cachedAccessToken) {
         onAuthUpdate(user, cachedAccessToken);
       } else if (!isSigningIn) {
-        // User session persisted by Firebase, but OAuth access token is memory-only.
         onAuthUpdate(user, null);
       }
     } else {
@@ -46,16 +60,10 @@ export function initAuth(
   });
 }
 
-export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
+export async function googleSignIn(): Promise<void> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Token akses Google tidak tersedia. Coba masuk ulang.');
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    await signInWithRedirect(auth, provider);
   } finally {
     isSigningIn = false;
   }

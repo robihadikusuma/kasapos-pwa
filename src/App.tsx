@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Package,
@@ -46,6 +46,7 @@ import {
 } from './core/db';
 import {
   clearAccessToken,
+  consumeAuthRedirectResult,
   getAccessToken,
   googleSignIn,
   googleSignOut,
@@ -227,6 +228,7 @@ export default function App() {
     };
     boot();
 
+    consumeAuthRedirectResult().then((res) => { if (res?.accessToken) { setAccessToken(res.accessToken); } }).catch((err) => { setAuthNotice(err instanceof Error ? err.message : 'Gagal memproses login Google.'); });
     const unsub = initAuth((user, token) => {
       setAccessToken(token);
       if (user?.email) {
@@ -308,8 +310,8 @@ export default function App() {
     setIsSigningIn(true);
     setAuthNotice(null);
     try {
-      const { user, accessToken: token } = await googleSignIn();
-      setAccessToken(token);
+      await googleSignIn();
+      return;
       const email = user.email?.trim().toLowerCase() || '';
 
       const existing = await resolveSavedProfileForMode('google', email);
